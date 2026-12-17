@@ -1,0 +1,33 @@
+# Franka FR3v2 with the DROID software, Franka Hand, RealSense D435.
+# Other cameras or gripper: see "Change of hardware" in the README
+
+policy: molmoact2                    # a name of policies.py
+server: http://localhost:8000/act    # computer with the GPU
+actions_per_query: 15                # actions executed before asking again, at 15 Hz (MolmoAct2 paper: the 15 it predicts)
+max_seconds: 60                      # of motion, then stop
+
+cameras:                             # serials, as in the DROID software
+  external: "143122078418"           # charlie, on the left of the robot. Or alpha, on the right: 145422071857
+  wrist: "147122078460"
+  color_order: bgr                   # TO CHECK: bgr as the ZED of DROID, or rgb
+
+# Fingertips on the flange: length (m), and direction of the fingers (deg). The joints are converted so that our
+# fingertips are where the ones of the training would be
+gripper:
+  continuous: false     # Franka Hand: only open or close. Robotiq: true, it follows the opening asked by the policy
+  ours: {length: 0.1034, yaw_deg: -45}     # Franka Hand. TO CHECK with where.py
+  trained: {length: 0.160, yaw_deg: 0}     # Robotiq 2F-85 of DROID, with its coupling: 0.157 open, about 0.17 closed
+
+# Starting values, to adapt to your setup: not validated on the robot yet. [Eva] = used with this model on a Franka
+safety:
+  max_jump: 0.2         # rad, an action further than this from the last command is ignored
+  max_speed: 2.0        # rad/s. Lower it for the first tries, see "Speed" in the README
+  max_lead: 0.15        # [Eva] rad, command ahead of the measured position
+  table_z: -0.016       # m, top of the table in the robot base (prl_franka_configuration)
+  table_center: [0.375, 0.0]   # m, mark at the center of the table, same source. Used by where.py
+  table_gap: 0.006      # m, fingertips above the table. Actions below are lifted
+  max_lift: 0.3         # rad, largest correction to lift an action, beyond it the action is ignored
+  # box of the fingertips in the robot base (m)
+  x: [0.25, 0.75]
+  y: [-0.40, 0.40]      # the external cameras are at +-0.57
+  z: [-0.01, 0.60]      # the lowest point is given by the table
