@@ -79,17 +79,20 @@ def check_limits(data):
 
 
 def check_motion(data):
-    """delay between command and arm, from the shift that fits best"""
-    command, measured = data["command"], data["measured"]
-    if np.ptp(command, axis=0).max() < np.radians(1):
-        return check("motion", False, "the arm did not move enough to tell")
+    """on the joint that moves most: delay from the shift that fits best, then the size of the motion"""
+    joint = np.ptp(data["command"], axis=0).argmax()
+    command, measured = data["command"][:, joint], data["measured"][:, joint]
+    if np.ptp(command) < np.radians(1):
+        return check("motion", False, "the arm was not asked to move enough to tell")
     shifts = range(0, min(10, len(command) - 1))
     errors = [np.abs(measured[s:] - command[: len(command) - s]).mean() for s in shifts]
     best = int(np.argmin(errors))
+    done = np.ptp(measured) / np.ptp(command)
     return check(
         "motion",
-        best <= 5 and errors[best] < np.radians(2),
-        f"the arm follows with {best / RATE:.2f} s of delay, mean error {np.degrees(errors[best]):.2f} deg",
+        best <= 5 and errors[best] < np.radians(2) and done > 0.8,
+        f"joint {joint + 1} follows with {best / RATE:.2f} s of delay, did {100 * done:.0f} % of the motion, "
+        f"mean error {np.degrees(errors[best]):.2f} deg",
     )
 
 
@@ -98,7 +101,10 @@ def main():
         raise SystemExit(__doc__)
     info, data = load(Path(sys.argv[1]))
     print(f"{info['task']!r}, {info['policy']}, {len(data['t'])} steps, moved: {info['moved']}")
-    results = [check_frequency(data["t"], data["query"]), check_actions(data), check_limits(data)]
+    end = info.get("end", "unknown")
+    normal = end == "time limit" or end.startswith("stopped by hand")
+    results = [check("end of the run", normal, end)]
+    results += [check_frequency(data["t"], data["query"]), check_actions(data), check_limits(data)]
     if info["moved"]:
         results.append(check_motion(data))
     print("all good" if all(results) else "see the lines marked CHECK")

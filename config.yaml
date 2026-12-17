@@ -12,29 +12,41 @@ policies:
   pi0_fast_droid: {server: "localhost:8000", actions_per_query: 8}
   small_motion: {server: null, actions_per_query: 15}     # no model, test of the robot
 
+ask_ahead: 0                         # 0: the arm waits for the policy, as the authors do. 8: the next actions are asked 8
+                                     # steps before the end of the last ones, so that the arm does not stop
 max_seconds: 60                      # of motion, then stop
 
 cameras:                             # serials, as in the DROID software
-  external: "143122078418"           # charlie, on the left of the robot. Or alpha, on the right: 145422071857
+  external: "143122078418"           # charlie, on the right of the robot. Or alpha, on the left: 145422071857
   wrist: "147122078460"
-  color_order: bgr                   # TO CHECK: bgr as the ZED of DROID, or rgb
+  # Focal lengths for an image 1280 wide (pixels): [ours, the one of the training]. Our images are made smaller, with a
+  # black border, so that objects have the size that the policy knows (tried with pi0.5: better than repeating the edges). null: images not changed.
+  # Ours: factory values of the D435. DROID: median of the intrinsics of its dataset (huggingface.co/KarlP/droid)
+  # Off: the policy went lower but still closed the gripper too early. To use it: {external: [909, 525], wrist: [903, 732]}
+  focal: null
+  color_order: bgr                   # as DROID gives them, ZED and RealSense
 
 # Fingertips on the flange: length (m), and direction of the fingers (deg). The joints are converted so that our
 # fingertips are where the ones of the training would be
 gripper:
   continuous: false     # Franka Hand: only open or close. Robotiq with MolmoAct2: true, it follows the opening asked
-  ours: {length: 0.1034, yaw_deg: -45}     # Franka Hand. TO CHECK with where.py
-  trained: {length: 0.160, yaw_deg: 0}     # Robotiq 2F-85 of DROID, with its coupling: 0.157 open, about 0.17 closed
+  ours: {length: 0.1123, yaw_deg: -45}     # Franka Hand, end of the fingers. TO CHECK with where.py
+  trained: {length: 0.160, yaw_deg: 0}     # Robotiq 2F-85 of DROID, with its coupling: 0.160 open, 0.174 closed
 
 # Starting values, to adapt to your setup: not validated on the robot yet. [Eva] = used with this model on a Franka
 safety:
   max_jump: 0.2         # rad, an action further than this from the last command is ignored
-  max_speed: 2.0        # rad/s. Lower it for the first tries, see "Speed" in the README
+  max_speed: 1.5        # rad/s. DROID pushes back from 1.575 and stops at 2.075. Lower for the first tries, see the README
   max_lead: 0.15        # [Eva] rad, command ahead of the measured position
   table_z: -0.016       # m, top of the table in the robot base (prl_franka_configuration)
   table_center: [0.375, 0.0]   # m, mark at the center of the table, same source. Used by where.py
   table_gap: 0.006      # m, fingertips above the table. Actions below are lifted
   max_lift: 0.3         # rad, largest correction to lift an action, beyond it the action is ignored
+  camera_gap: 0.03      # m, camera on the hand above the table
+  arm_gap: 0.01         # m, between the safety shapes of Franka, already 3 cm larger than the arm, and camera to the arm
+  # Camera on the hand in its holder: pose of the color lens on the flange [x, y, z, roll, pitch, yaw], measured by a
+  # calibration (m, rad), and box around the holder, from the lens (m). null without camera
+  wrist_camera: {pose: [-0.023, 0.082, 0.015, -0.342, 0.001, -2.368], box: [0.12, 0.05, 0.055], box_center: [0.0325, 0, -0.01]}
   # box of the fingertips in the robot base (m)
   x: [0.25, 0.75]
   y: [-0.40, 0.40]      # the external cameras are at +-0.57

@@ -13,6 +13,7 @@ FRAMES = [
     (0.088, 0, 0, np.pi / 2),
 ]
 FLANGE = 0.107  # m, from joint 7 along its axis
+OPEN = 0.04  # m, from the middle to each finger when the hand is open
 FAR = 0.6  # rad, a solution further than this is another posture of the arm: refused
 
 
@@ -22,14 +23,20 @@ def tool(length, yaw_deg):
     return np.array([[c, -s, 0, 0], [s, c, 0, 0], [0, 0, 1, length], [0, 0, 0, 1]])
 
 
-def flange(joints):
-    """4x4 pose of the flange (link8) in the robot base"""
-    T = np.eye(4)
+def links(joints):
+    """4x4 poses of link0 to link7 in the robot base"""
+    T = [np.eye(4)]
     for (x, y, z, roll), q in zip(FRAMES, joints):
         cr, sr, cq, sq = np.cos(roll), np.sin(roll), np.cos(q), np.sin(q)
         A = np.array([[1, 0, 0, x], [0, cr, -sr, y], [0, sr, cr, z], [0, 0, 0, 1]])
         B = np.array([[cq, -sq, 0, 0], [sq, cq, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]])
-        T = T @ A @ B
+        T.append(T[-1] @ A @ B)
+    return T
+
+
+def flange(joints):
+    """4x4 pose of the flange (link8) in the robot base"""
+    T = links(joints)[-1].copy()
     T[:3, 3] += FLANGE * T[:3, 2]
     return T
 
@@ -73,9 +80,17 @@ class GripperChange:
     def to_policy(self, joints):
         return solve(flange(joints) @ self.shift, joints - self.turn)
 
-    def to_robot(self, joints):
-        return solve(flange(joints) @ np.linalg.inv(self.shift), joints + self.turn)
+    def to_robot(self, joints, start=None):
+        """start: joints of our robot close to the solution. Among the postures with the same fingertips, the closest
+        to it is chosen"""
+        start = joints + self.turn if start is None else start
+        return solve(flange(joints) @ np.linalg.inv(self.shift), start)
 
     def fingertips(self, joints):
         """position of our fingertips in the robot base (m)"""
         return (flange(joints) @ self.ours)[:3, 3]
+
+    def lowest(self, joints):
+        """height of the lowest finger, hand open (m)"""
+        T = flange(joints) @ self.ours
+        return T[2, 3] - OPEN * abs(T[2, 1])

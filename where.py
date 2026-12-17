@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Where are the fingertips? Checks the length and the direction of the gripper in config.yaml. Sends no motion.
+"""Where are the fingertips? Checks the length and the direction of the gripper in config.yaml. Does not move the arm.
 
 1. DROID stopped. In Franka Desk (programming mode), close the fingers and guide the arm by hand until they point down on
    the mark at the center of the table, a sheet of paper above it. Roughly vertical is enough, the angle is measured.
 2. Desk back to execution mode with FCI, then: python where.py
-   It starts the controller of DROID, which holds the arm, and only reads the joints. Stop button in hand.
+   It starts the controller of DROID, which holds the arm. The fingers open and close once at the start, the arm does
+   not move. Stop button in hand.
 3. Again with the hand turned on the same mark, by any large angle: the errors must stay the same.
 
 Another mark: python where.py x y, measured from the axis of the first joint, x forward, y left (m).

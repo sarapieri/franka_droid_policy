@@ -1,13 +1,18 @@
 """Tests with the fake robot, without any model: pytest"""
 
+from threading import Event
+
+import cv2
 import numpy as np
 import pytest
 import yaml
 
 import run_policy
+from body import Body
 from kinematics import GripperChange, flange, solve, tool
 from policies import POLICIES, SmallMotion
 from robot import START, FakeRobot
+from safety import Safety
 
 CONFIG = yaml.safe_load((run_policy.HERE / "config.yaml").read_text())
 CONFIG["actions_per_query"] = 15
@@ -64,7 +69,7 @@ class Speed(Goal):
 
     def query(self, images, joints, gripper, task):
         self.received.append((images, joints.copy()))
-        step = np.clip((self.goal - joints) / 15, -0.1, 0.1)
+        step = np.clip((self.goal - joints) / 15, -0.12, 0.12)
         return np.tile(np.append(step, self.gripper), (15, 1))
 
 
@@ -75,17 +80,123 @@ def test_policy_with_velocities():
         robot = FakeRobot(CONFIG)
         change = GripperChange(gripper)
         robot.joints = change.to_robot(START)
-        config = dict(CONFIG, gripper=gripper, max_seconds=4)
+        config = dict(CONFIG, gripper=gripper, max_seconds=4, ask_ahead=0)
         run_policy.run(robot, policy, config, "task", True, NoLog())
         # the goal is for the robot of the training
         assert np.allclose(change.to_policy(robot.joints), goal, atol=0.01)
     assert policy.received[0][0]["external"].shape == (720, 1280, 3)
 
 
+def test_the_arm_does_not_wait_for_the_policy(monkeypatch):
+    """the commands go on while the policy computes, and the actions of the time that has passed are skipped"""
+    sent_during = []
+    numbers = iter(range(1000))  # small images, all different
+    monkeypatch.setattr(
+        FakeRobot,
+        "look",
+        lambda self: {"wrist": np.full((9, 16, 3), next(numbers) % 256, np.uint8)},
+    )
+
+    class Slow(Goal):
+        def query(self, images, joints, gripper, task):
+            before = len(robot.sent)
+            Event().wait(0.05)
+            sent_during.append(len(robot.sent) - before)
+            return super().query(images, joints, gripper, task)
+
+    robot = FakeRobot(CONFIG)
+    config = dict(CONFIG, gripper=SAME, max_seconds=4, ask_ahead=6)
+    run_policy.run(robot, Slow(START + [0.3, 0, 0, 0, 0, 0, 0]), config, "task", True, NoLog())
+    assert sent_during[0] == 0 and np.median(sent_during[1:-1]) > 0
+
+
 def test_stop_when_the_arm_does_not_follow_velocities(monkeypatch):
     monkeypatch.setattr(FakeRobot, "send", lambda self, q: self.sent.append(q))
-    _, reason = run(Speed(START + [0.9, 0, 0, 0, 0, 0, 0]))
+    _, reason = run(Speed(START + [2, 0, 0, 0, 0, 0, 0]))
     assert reason.startswith("THE ARM DOES NOT FOLLOW")
+
+
+class LateRobot(FakeRobot):
+    """the arm does each command some steps later, as a real one"""
+
+    delay = 3
+
+    def __init__(self, config):
+        super().__init__(config)
+        self.todo = []
+
+    def send(self, joints):
+        self.todo.append(np.array(joints, dtype=float))
+        if len(self.todo) > self.delay:
+            super().send(self.todo.pop(0))
+
+
+@pytest.mark.parametrize("delay", [1, 3, 5])
+def test_late_arm_rest_then_fast_then_back(delay):
+    """nothing is refused, and the rest is not taken for a stop of the robot"""
+    robot = LateRobot(CONFIG)
+    robot.delay = delay
+    policy = Speed(START)
+    turn = [0, 0, 0.08, -0.08, -0.08, 0.08, 0, 0]  # rad per step of joint 1, one value per query
+    actions = [np.tile([v, 0, 0, 0, 0, 0, 0, 0.0], (8, 1)) for v in turn]
+    policy.query = lambda *a: actions.pop(0) if actions else np.zeros((8, 8))
+    log = Recorder()
+    config = dict(CONFIG, gripper=SAME, max_seconds=5, actions_per_query=8)
+    assert run_policy.run(robot, policy, config, "task", True, log) == "time limit"
+    assert all(log.ok)
+
+
+class Recorder(NoLog):
+    def __init__(self):
+        self.ok = []
+
+    def step(self, **values):
+        self.ok.append(values["ok"])
+
+
+def test_no_drift_when_the_policy_does_not_move():
+    change = GripperChange(CONFIG["gripper"])
+    rng = np.random.default_rng(0)
+    for q in START + rng.normal(size=(20, 7)) * 0.3:
+        ours = change.to_robot(q)
+        if np.isfinite(ours).all():
+            assert np.allclose(change.to_robot(change.to_policy(ours), ours), ours, atol=1e-5)
+
+
+def test_the_lowest_finger_counts():
+    change = GripperChange(CONFIG["gripper"])
+    q = change.to_robot(START)
+    tilted = flange(q)
+    c, s = np.cos(0.3), np.sin(0.3)
+    tilted[:3, :3] = np.array([[1, 0, 0], [0, c, -s], [0, s, c]]) @ tilted[:3, :3]
+    joints = solve(tilted, q)
+    assert 0.010 < change.fingertips(joints)[2] - change.lowest(joints) < 0.013
+
+
+def test_speed_close_to_the_end_of_a_joint():
+    """the FR3 allows 1.6 rad/s to fold the elbow from the start pose, and less further"""
+    q = GripperChange(SAME).to_robot(START)
+    for elbow, slowest, fastest in ((-2.513, 1.3, 1.5), (-2.8, 0.7, 1.1)):
+        q[3] = elbow
+        safety = Safety(CONFIG["safety"], q, GripperChange(SAME))
+        down, up = safety.steps()
+        assert slowest <= down[3] * 15 <= fastest
+        assert np.isclose(up[3] * 15, CONFIG["safety"]["max_speed"])
+
+
+def test_start_motion(monkeypatch):
+    change = GripperChange(CONFIG["gripper"])
+    start = change.to_robot(START)
+    robot = FakeRobot(CONFIG)
+    robot.joints = start + [0.5, 0.2, 0, 0.3, 0, 0, -3.1]  # hand turned by half a turn
+    run_policy.go_to_start(robot, start, change, CONFIG)
+    assert np.allclose(robot.joints, start)
+    assert np.abs(np.diff(robot.sent, axis=0)).max() <= 0.3 / 15 + 1e-9
+    # an arm that does not move
+    robot.joints = start + [0.5, 0, 0, 0, 0, 0, 0]
+    monkeypatch.setattr(FakeRobot, "send", lambda self, q: None)
+    with pytest.raises(SystemExit, match="DOES NOT FOLLOW"):
+        run_policy.go_to_start(robot, start, change, CONFIG)
 
 
 def test_every_policy_has_its_settings():
@@ -171,7 +282,7 @@ def test_images_are_cropped_to_16_9():
 def test_frozen_camera(monkeypatch):
     image = np.zeros((720, 1280, 3), np.uint8)
     frozen = {"external": image, "wrist": image}
-    monkeypatch.setattr(FakeRobot, "read", lambda self: (frozen, self.joints.copy(), 0.0))
+    monkeypatch.setattr(FakeRobot, "look", lambda self: frozen)
     assert run(Goal(START))[1] == "the camera external is frozen"
 
 
@@ -190,3 +301,40 @@ def test_the_reason_is_given(capsys):
     policy.query = lambda *a: np.tile(np.append(START + [0, 0.5, 0, 0, 0, 0, 0], 0.0), (15, 1))
     run(policy)
     assert "HELD, jump of 29 deg on joint 2, limit 11" in capsys.readouterr().out
+
+
+def test_shapes_of_the_arm_and_the_camera():
+    table_z = CONFIG["safety"]["table_z"]
+    body = Body(CONFIG["safety"]["wrist_camera"], table_z)
+    start = GripperChange(CONFIG["gripper"]).to_robot(START)
+    table, itself = body.distances(start)
+    assert table > 0.3 and itself > 0.02
+    # posture where the robot stopped by itself during a calibration (self_collision_avoidance_violation)
+    folded = np.radians([94.0, 43.2, -135.6, -163.5, -85.8, 242.2, 48.1])
+    assert body.distances(folded)[1] < 0
+    assert Body(None, table_z).distances(start)[0] == np.inf
+
+
+def test_the_camera_stays_above_the_table():
+    change = GripperChange(CONFIG["gripper"])
+    q = change.to_robot(START)
+    config = dict(CONFIG["safety"], camera_gap=0.40)  # reached before the limits of the fingers
+    safety = Safety(config, q, change)
+    step = np.array([0, 0.03, 0, 0, 0, 0, 0])
+    reasons = [safety.limit(safety.last + step, safety.last)[1] or "" for _ in range(60)]
+    assert "camera close to the table" in reasons[-1]
+    assert safety.body.distances(safety.last)[0] >= 0.40
+    # it can go away from there
+    assert safety.limit(safety.last - step, safety.last)[1] is None
+
+
+def test_field_of_view_of_the_training():
+    image = np.zeros((240, 424, 3), np.uint8)
+    cv2.circle(image, (212, 120), 60, (255, 255, 255), -1)
+    out = run_policy.same_view(image, [909, 525])
+    assert out.shape == image.shape
+    assert np.isclose(
+        (out[120, :, 0] > 127).sum(), 120 * 525 / 909, atol=2
+    )  # objects smaller, still centered
+    assert out[120, 212, 0] == 255
+    assert run_policy.same_view(image, [525, 909]) is image
