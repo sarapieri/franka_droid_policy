@@ -22,7 +22,7 @@ cameras:                             # serials, as in the DROID software
 # Fingertips on the flange: length (m), and direction of the fingers (deg). The joints are converted so that our
 # fingertips are where the ones of the training would be
 gripper:
-  continuous: false     # Franka Hand: only open or close. Robotiq: true, it follows the opening asked by the policy
+  continuous: false     # Franka Hand: only open or close. Robotiq with MolmoAct2: true, it follows the opening asked
   ours: {length: 0.1034, yaw_deg: -45}     # Franka Hand. TO CHECK with where.py
   trained: {length: 0.160, yaw_deg: 0}     # Robotiq 2F-85 of DROID, with its coupling: 0.157 open, about 0.17 closed
 

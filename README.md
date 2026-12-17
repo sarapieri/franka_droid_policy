@@ -78,7 +78,7 @@ original (Cloak, arXiv 2606.22836). The difference in the wrist image is not cor
 | Arm that does not follow | 0.7 s of commands without moving | the run ends: contact, or stop of the robot |
 
 **Our limits never put the robot in error**: they only change what is sent. The robot can still stop by itself, after a
-contact for example. The DROID software then recovers on its own after a few seconds and accepts new commands: this is why
+contact for example. The DROID software then recovers on its own after about a second and accepts new commands: this is why
 the run ends. Look at the robot before starting again.
 
 **Not checked: collisions.** Only the fingertips are checked, not the elbow nor the camera on the hand. Somebody must be at
@@ -93,16 +93,24 @@ Planned: the ZED 2, ZED Mini and Robotiq 2F-85 of DROID. Everything specific to 
 | New part | To change |
 |---|---|
 | Camera | `cameras`: serial, `color_order` (bgr for a ZED). The left image of a ZED is used |
-| Robotiq | `gripper`: `continuous: true`, and for `ours` the values of `trained`: the conversion then does nothing |
+| Robotiq | `gripper`: for `ours` the values of `trained`, the conversion then does nothing. `continuous: true` with MolmoAct2, `false` with openpi, whose example only opens or closes |
 | Other gripper | `gripper`: `length` and `yaw_deg` of the fingertips, checked with `where.py` |
 
 With the ZEDs and the Robotiq, the setup is the one of the authors.
+
+## Add a policy
+1. In `policies.py`, a class with `query(images, joints, gripper, task)` that asks its server and returns the next actions:
+   joint positions, or the motion of each step with `velocity = True`. `MolmoAct2` and `OpenPi` are the two examples.
+2. Its name in `POLICIES`, at the end of the file.
+3. A line in `policies` of `config.yaml`: server and actions per query.
+
+The change of gripper, the limits, the dry run and the recording are the same for all.
 
 ## Files
 | File | Role |
 |---|---|
 | `run_policy.py` | main loop, recording |
-| `policies.py` | one class per policy: add the next ones here |
+| `policies.py` | one class per family of policies |
 | `robot.py` | DROID software, or a fake robot |
 | `safety.py` | limits |
 | `kinematics.py` | position of the fingertips, change of gripper |
