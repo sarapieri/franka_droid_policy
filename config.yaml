@@ -1,9 +1,17 @@
 # Franka FR3v2 with the DROID software, Franka Hand, RealSense D435.
 # Other cameras or gripper: see "Change of hardware" in the README
 
-policy: molmoact2                    # a name of policies.py
-server: http://localhost:8000/act    # computer with the GPU
-actions_per_query: 15                # actions executed before asking again, at 15 Hz (MolmoAct2 paper: the 15 it predicts)
+policy: molmoact2                    # one of the names below
+
+# server: address of the computer with the GPU. actions_per_query: actions executed before asking again, at 15 Hz, as the
+# authors of each policy do
+policies:
+  molmoact2: {server: "http://localhost:8000/act", actions_per_query: 15}
+  pi05_droid: {server: "localhost:8000", actions_per_query: 8}
+  pi0_droid: {server: "localhost:8000", actions_per_query: 8}
+  pi0_fast_droid: {server: "localhost:8000", actions_per_query: 8}
+  small_motion: {server: null, actions_per_query: 15}     # no model, test of the robot
+
 max_seconds: 60                      # of motion, then stop
 
 cameras:                             # serials, as in the DROID software

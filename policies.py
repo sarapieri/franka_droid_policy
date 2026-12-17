@@ -1,8 +1,14 @@
 """Policies. Each one has query(images, joints, gripper, task) -> actions (N, 8).
 
-images: external and wrist, RGB uint8, joints in rad as in DROID, gripper 0 = open, 1 = closed.
-Actions are absolute: 7 joints and the gripper, at 15 Hz.
+images: external and wrist, RGB uint8 of image_size (None: not resized), joints in rad as in DROID,
+gripper 0 = open, 1 = closed. Actions at 15 Hz, 7 joints and the gripper. The joints are:
+- absolute positions (velocity = False)
+- or the motion of one step, from where the arm is at that time (velocity = True)
+
+To add a policy: a class here, a line in POLICIES and its settings in config.yaml.
 """
+
+import socket
 
 import numpy as np
 
@@ -12,6 +18,7 @@ class MolmoAct2:
     Same inputs as in the paper (arXiv 2605.02881): one external camera, then the wrist"""
 
     image_size = (320, 180)
+    velocity = False
 
     def __init__(self, server):
         import json_numpy
@@ -40,10 +47,44 @@ class MolmoAct2:
         return np.asarray(self.json.loads(reply.text)["actions"], dtype=float)
 
 
+class OpenPi:
+    """pi0.5, pi0 and pi0-FAST trained on DROID (Physical-Intelligence/openpi), served by its scripts/serve_policy.py.
+    Same inputs and actions as its examples/droid/main.py"""
+
+    image_size = None
+    velocity = True
+    max_delta = 0.2  # rad, motion of one step for an action of 1 (robot_ik_solver.py of DROID)
+
+    def __init__(self, server):
+        from openpi_client import image_tools, websocket_client_policy
+
+        host, _, port = server.rpartition(":")
+        try:
+            # the client of openpi waits forever when there is no server
+            socket.create_connection((host, int(port)), timeout=5).close()
+        except OSError as e:
+            raise SystemExit(f"no policy server at {server}: start it first (README, step 1)\n{e}")
+        self.resize = image_tools.resize_with_pad
+        self.client = websocket_client_policy.WebsocketClientPolicy(host, int(port))
+
+    def query(self, images, joints, gripper, task):
+        request = {
+            "observation/exterior_image_1_left": self.resize(images["external"], 224, 224),
+            "observation/wrist_image_left": self.resize(images["wrist"], 224, 224),
+            "observation/joint_position": np.array(joints),
+            "observation/gripper_position": np.array([gripper]),
+            "prompt": task,
+        }
+        actions = np.array(self.client.infer(request)["actions"], dtype=float)
+        actions[:, :7] = self.max_delta * np.clip(actions[:, :7], -1, 1)
+        return actions
+
+
 class SmallMotion:
     """No model: turns the base by 5 deg and back. First motion test of the robot, without any server."""
 
     image_size = (320, 180)
+    velocity = False
 
     def __init__(self, server=None):
         self.start, self.t = None, 0
@@ -58,4 +99,11 @@ class SmallMotion:
         return actions
 
 
-POLICIES = {"molmoact2": MolmoAct2, "small_motion": SmallMotion}
+# the model of openpi is chosen when its server is started
+POLICIES = {
+    "molmoact2": MolmoAct2,
+    "pi05_droid": OpenPi,
+    "pi0_droid": OpenPi,
+    "pi0_fast_droid": OpenPi,
+    "small_motion": SmallMotion,
+}

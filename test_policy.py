@@ -6,10 +6,11 @@ import yaml
 
 import run_policy
 from kinematics import GripperChange, flange, solve, tool
-from policies import SmallMotion
+from policies import POLICIES, SmallMotion
 from robot import START, FakeRobot
 
 CONFIG = yaml.safe_load((run_policy.HERE / "config.yaml").read_text())
+CONFIG["actions_per_query"] = 15
 OURS = CONFIG["gripper"]["ours"]
 SAME = {"continuous": False, "ours": OURS, "trained": OURS}  # no correction
 
@@ -18,6 +19,7 @@ class Goal:
     """policy that moves towards fixed joints, and remembers what it received"""
 
     image_size = (320, 180)
+    velocity = False
 
     def __init__(self, goal, gripper=0.0, step=0.05):
         self.goal, self.gripper, self.step, self.received = goal, gripper, step, []
@@ -52,6 +54,42 @@ def run(policy, move=True, gripper=SAME, seconds=4):
 def test_dry_run_sends_nothing_and_goes_to_the_end():
     robot, reason = run(Goal(START + 0.5), move=False)
     assert robot.sent == [] and reason == "time limit"
+
+
+class Speed(Goal):
+    """policy that gives the motion of each step, as the ones of openpi"""
+
+    image_size = None
+    velocity = True
+
+    def query(self, images, joints, gripper, task):
+        self.received.append((images, joints.copy()))
+        step = np.clip((self.goal - joints) / 15, -0.1, 0.1)
+        return np.tile(np.append(step, self.gripper), (15, 1))
+
+
+def test_policy_with_velocities():
+    goal = START + [0.3, 0.2, 0, 0.2, 0, 0, 0]
+    policy = Speed(goal)
+    for gripper in (SAME, CONFIG["gripper"]):
+        robot = FakeRobot(CONFIG)
+        change = GripperChange(gripper)
+        robot.joints = change.to_robot(START)
+        config = dict(CONFIG, gripper=gripper, max_seconds=4)
+        run_policy.run(robot, policy, config, "task", True, NoLog())
+        # the goal is for the robot of the training
+        assert np.allclose(change.to_policy(robot.joints), goal, atol=0.01)
+    assert policy.received[0][0]["external"].shape == (720, 1280, 3)
+
+
+def test_stop_when_the_arm_does_not_follow_velocities(monkeypatch):
+    monkeypatch.setattr(FakeRobot, "send", lambda self, q: self.sent.append(q))
+    _, reason = run(Speed(START + [0.9, 0, 0, 0, 0, 0, 0]))
+    assert reason.startswith("THE ARM DOES NOT FOLLOW")
+
+
+def test_every_policy_has_its_settings():
+    assert set(CONFIG["policies"]) == set(POLICIES)
 
 
 def test_small_motion():

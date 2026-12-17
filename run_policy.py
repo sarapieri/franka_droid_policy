@@ -29,7 +29,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def prepare(image, size):
-    """16:9 as the cameras of DROID (center crop if needed), then the size of the policy"""
+    """16:9 as the cameras of DROID (center crop if needed), then the size of the policy (None: kept)"""
     h, w = image.shape[:2]
     if w * 9 < h * 16:
         new = w * 9 // 16
@@ -37,7 +37,8 @@ def prepare(image, size):
     elif w * 9 > h * 16:
         new = h * 16 // 9
         image = image[:, (w - new) // 2 :][:, :new]
-    return cv2.resize(np.ascontiguousarray(image), size, interpolation=cv2.INTER_AREA)
+    image = np.ascontiguousarray(image)
+    return image if size is None else cv2.resize(image, size, interpolation=cv2.INTER_AREA)
 
 
 class Log:
@@ -94,9 +95,13 @@ def run(robot, policy, config, task, move, log):
         if actions.ndim != 2 or actions.shape[1] != 8:
             return f"unexpected actions {actions.shape}"
         actions = actions[: config["actions_per_query"]].copy()
-        actions[:, :7] = [change.to_robot(q) for q in actions[:, :7]]
         log.query(images, actions)
-        tips = [change.fingertips(q) for q in (joints, actions[-1, :7])]
+        if policy.velocity:
+            end = change.to_robot(state + actions[:, :7].sum(axis=0))
+        else:
+            actions[:, :7] = [change.to_robot(q) for q in actions[:, :7]]
+            end = actions[-1, :7]
+        tips = [change.fingertips(q) for q in (joints, end)]
         print(f"{steps / RATE:5.1f} s  {describe(*tips, actions[-1, 7] > 0.5)}")
 
         shortened = Counter()
@@ -106,7 +111,11 @@ def run(robot, policy, config, task, move, log):
             measured = robot.measure() if move else safety.last.copy()
             if move and follow.stopped(measured, safety.last.copy()):
                 return "THE ARM DOES NOT FOLLOW: contact, or stop of the robot. Look before starting again"
-            command, refused, changed = safety.limit(action[:7], measured)
+            target = action[:7]
+            if policy.velocity:
+                # as the DROID software: the motion starts from where the arm is now
+                target = change.to_robot(change.to_policy(measured) + target)
+            command, refused, changed = safety.limit(target, measured)
             allowed = refused is None
             if changed:
                 shortened[changed] += 1
@@ -122,7 +131,7 @@ def run(robot, policy, config, task, move, log):
                 t=start,
                 query=log.queries,
                 measured=measured,
-                action=action,
+                action=[*target, action[7]],
                 command=command,
                 ok=allowed,
             )
@@ -152,7 +161,9 @@ def main():
 
     config = yaml.safe_load((HERE / "config.yaml").read_text())
     name = args.policy or config["policy"]
-    policy = POLICIES[name](config["server"])
+    settings = config["policies"][name]
+    config["actions_per_query"] = settings["actions_per_query"]
+    policy = POLICIES[name](settings["server"])
     robot = ROBOTS[args.robot](config)
 
     if args.move:

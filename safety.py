@@ -83,10 +83,11 @@ class Follow:
         self.measured, self.commands = [], []
 
     def stopped(self, measured, command):
-        """the commands moved, the arm did not"""
+        """the commands moved, or stayed ahead of the arm, and the arm did not move"""
         self.measured = [*self.measured, measured][-self.steps :]
         self.commands = [*self.commands, command][-self.steps :]
         if len(self.commands) < self.steps:
             return False
-        asked, moved = np.ptp(self.commands, axis=0).max(), np.ptp(self.measured, axis=0).max()
-        return asked > self.asked and moved < self.still
+        ahead = np.abs(np.subtract(self.commands, self.measured)).max(axis=1).min()
+        asked = max(np.ptp(self.commands, axis=0).max(), ahead)
+        return asked > self.asked and np.ptp(self.measured, axis=0).max() < self.still
